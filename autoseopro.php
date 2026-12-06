@@ -2,7 +2,7 @@
 /**
  * Plugin Name: AutoSeoPro.ai
  * Description: Connects this site to AutoSeoPro.ai for one-click AI SEO content publishing.
- * Version: 1.24.3
+ * Version: 1.24.5
  * Author: AutoSeoPro.ai
  * Author URI: https://autoseopro.ai
  * Requires at least: 5.7
@@ -71,7 +71,7 @@ define('AUTOSEOPRO_STATUS_URL', 'https://autoseopro.ai/api/plugin/wp-status');
 define('AUTOSEOPRO_CONNECTIONS_URL', 'https://autoseopro.ai/connections');
 define('AUTOSEOPRO_AUTHORIZE_URL', 'https://autoseopro.ai/api/plugin/authorize');
 define('AUTOSEOPRO_PREPAIRED_CODE', '');
-define('AUTOSEOPRO_PLUGIN_VERSION', '1.24.3');
+define('AUTOSEOPRO_PLUGIN_VERSION', '1.24.5');
 define('AUTOSEOPRO_PLUGIN_SLUG', 'autoseopro');
 define('AUTOSEOPRO_PLUGIN_NAME', 'AutoSeoPro.ai');
 define('AUTOSEOPRO_PLUGIN_AUTHOR', 'AutoSeoPro.ai');
@@ -862,11 +862,74 @@ add_action('init', function () {
  * by AutoSeoPro.ai and again on save above; wp_specialchars_decode is NOT used --
  * the string is emitted exactly as stored, which cannot contain < or >.
  */
+/**
+ * Article author repair (1.24.4). A team or group typed as a Person ("Acme Packaging Team") is not an author Google
+ * accepts ("author is not a person"). When the stored article schema names such an author as a Person, it is printed
+ * as an Organization instead; this also corrects articles published before the fix. Real people are left alone.
+ * Mirrors isOrganizationAuthor() in the app (same word list).
+ */
+function autoseopro_schema_author_is_group($name) {
+    return (bool) preg_match('/\b(?:team|staff|editorial|editors|department|dept|desk|crew|agency|studio|group|newsroom|experts|specialists)\b/i', (string) $name);
+}
+function autoseopro_schema_author_fix($schema) {
+    $data = json_decode($schema, true);
+    if (!is_array($data)) { return $schema; }
+    $graph = isset($data['@graph']) && is_array($data['@graph']);
+    $nodes = $graph ? $data['@graph'] : array($data);
+    $changed = false;
+    foreach ($nodes as $i => $node) {
+        if (!is_array($node) || !isset($node['author']) || !is_array($node['author'])) { continue; }
+        $author = $node['author'];
+        if (isset($author['@type'], $author['name']) && $author['@type'] === 'Person' && autoseopro_schema_author_is_group($author['name'])) {
+            $fixed = array('@type' => 'Organization', 'name' => $author['name']);
+            if (isset($author['url']) && is_string($author['url'])) { $fixed['url'] = $author['url']; }
+            $nodes[$i]['author'] = $fixed;
+            $changed = true;
+        }
+    }
+    if (!$changed) { return $schema; }
+    $out = wp_json_encode($graph ? array_merge($data, array('@graph' => $nodes)) : $nodes[0], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP);
+    return is_string($out) ? $out : $schema;
+}
+
+/**
+ * One Article per page (1.24.4). An SEO plugin that is active (Yoast, Rank Math, All in One SEO, SEOPress, The SEO
+ * Framework) already prints the page's Article with the real author, dates and publisher; a second Article from this
+ * plugin is a duplicate entity with possibly different details. When one is active, only the non-Article parts of the
+ * stored schema (the FAQPage) are printed, the same rule the social tags follow. Without an SEO plugin the whole
+ * stored schema is printed as before. Filter: autoseopro_other_article_schema.
+ */
+function autoseopro_schema_other_article_plugin() {
+    if (defined('WPSEO_VERSION') || class_exists('RankMath') || defined('AIOSEO_VERSION') || defined('SEOPRESS_VERSION') || defined('THE_SEO_FRAMEWORK_VERSION') || function_exists('the_seo_framework')) { return true; }
+    return (bool) apply_filters('autoseopro_other_article_schema', false);
+}
+function autoseopro_schema_without_article($schema) {
+    $data = json_decode($schema, true);
+    if (!is_array($data)) { return $schema; }
+    $is_article = function ($node) {
+        return is_array($node) && isset($node['@type']) && array_intersect((array) $node['@type'], array('Article', 'BlogPosting', 'NewsArticle')) !== array();
+    };
+    if (isset($data['@graph']) && is_array($data['@graph'])) {
+        $kept = array_values(array_filter($data['@graph'], function ($node) use ($is_article) { return !$is_article($node); }));
+        if (!$kept) { return ''; }
+        $data['@graph'] = $kept;
+    } elseif ($is_article($data)) {
+        return '';
+    } else {
+        return $schema;
+    }
+    $out = wp_json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP);
+    return is_string($out) ? $out : '';
+}
+
 add_action('wp_head', function () {
     if (!is_singular('post')) { return; }
     $schema = get_post_meta(get_the_ID(), 'autoseopro_schema_markup', true);
     if (!is_string($schema) || $schema === '') { return; }
     if (strpos($schema, '<') !== false || strpos($schema, '>') !== false) { return; }
+    $schema = autoseopro_schema_author_fix($schema);
+    if (autoseopro_schema_other_article_plugin()) { $schema = autoseopro_schema_without_article($schema); }
+    if ($schema === '' || strpos($schema, '<') !== false || strpos($schema, '>') !== false) { return; }
     wp_print_inline_script_tag($schema, array('type' => 'application/ld+json')); // JSON without angle brackets (checked above), printed by WordPress itself
 }, 20);
 
@@ -3435,6 +3498,8 @@ function autoseopro_af_valid_schema($schema) {
     $decoded = json_decode($schema, true);
     if (json_last_error() !== JSON_ERROR_NONE || !is_array($decoded)) { return false; }
     if (!isset($decoded['@context'], $decoded['@type']) || $decoded['@context'] !== 'https://schema.org' || !is_string($decoded['@type'])) { return false; }
+    // v77s: a Product record needs offers, a review or a rating, all of which are forbidden here, so a stored Product block is never printed.
+    if ($decoded['@type'] === 'Product') { return false; }
     return !autoseopro_af_has_forbidden_key($decoded, 0);
 }
 

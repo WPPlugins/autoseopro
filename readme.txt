@@ -4,7 +4,7 @@ Tags: seo, ai content, structured data, redirects, publishing
 Requires at least: 5.7
 Tested up to: 7.1
 Requires PHP: 7.2
-Stable tag: 1.24.3
+Stable tag: 1.24.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -80,7 +80,7 @@ No. This edition updates through WordPress.org like any other plugin.
 
 == Changelog ==
 
-= 1.24.3 =
+= 1.24.5 =
 * Changed: the list of changes made on your site (page addresses, theme, plugin and WordPress changes) and the names of active caching and security plugins are sent only if you switch "Share site changes with AutoSeoPro.ai" on. It is off by default, and switching it off deletes the list that was not sent yet.
 * Removed: the message to AutoSeoPro.ai when the plugin is activated or deactivated.
 
